@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TFA.API\TFA.API.csproj" />
+    <ProjectReference Include="..\TFA.Identity\TFA.Identity.csproj" />
   </ItemGroup>
 
 </Project>

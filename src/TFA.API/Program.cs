@@ -7,6 +7,15 @@ var builder = WebApplication.CreateBuilder(args);
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
+builder.Services.AddOpenIddict()
+    .AddValidation(options =>
+    {
+        options.SetIssuer("https://localhost:7139/");
+        options.AddAudiences("tfa_resource_server");
+        options.UseSystemNetHttp();
+        options.UseAspNetCore();
+    });
+
 builder.AddServiceDefaults();
 builder.AddNpgsqlDbContext<ApplicationDbContext>("tfadb");
 
