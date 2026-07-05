@@ -12,6 +12,7 @@ builder.AddServiceDefaults();
 // Add services to the container.
 builder.Services.AddRazorPages();
 
+builder.AddNpgsqlDbContext<OpenIddictDbContext>("tfaidentitydb", configureDbContextOptions: options => options.UseOpenIddict());
 builder.Services.AddOpenIddict()
     .AddServer(options =>
     {
@@ -21,8 +22,11 @@ builder.Services.AddOpenIddict()
         options.AllowAuthorizationCodeFlow()
                .AllowRefreshTokenFlow();
 
+        var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
+            ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
+
         options.RequireProofKeyForCodeExchange();
-        options.AddEncryptionKey(new SymmetricSecurityKey(Convert.FromBase64String("DRjd/GnduI3Efzen9V9BvbNUfc/VKgXltV7Kbk9sMkY=")));
+        options.AddEncryptionKey(new SymmetricSecurityKey(Convert.FromBase64String(encryptionKey)));
         options.AddDevelopmentSigningCertificate();
 
         options.UseAspNetCore()
@@ -59,7 +63,7 @@ app.MapRazorPages()
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
-    var context = scope.ServiceProvider.GetRequiredService<DbContext>();
+    var context = scope.ServiceProvider.GetRequiredService<OpenIddictDbContext>();
     await context.Database.EnsureCreatedAsync();
 
     await CreateApplicationsAsync();

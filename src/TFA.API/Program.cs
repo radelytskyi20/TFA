@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using TFA.Storage.Database;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -10,8 +11,12 @@ builder.Services.AddOpenApi();
 builder.Services.AddOpenIddict()
     .AddValidation(options =>
     {
+        var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
+            ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
+
         options.SetIssuer("https://localhost:7139/");
         options.AddAudiences("tfa_resource_server");
+        options.AddEncryptionKey(new SymmetricSecurityKey(Convert.FromBase64String(encryptionKey)));
         options.UseSystemNetHttp();
         options.UseAspNetCore();
     });
