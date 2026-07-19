@@ -1,20 +1,38 @@
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using OpenIddict.Validation.AspNetCore;
 using TFA.Storage.Database;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+var issuer = builder.Configuration["OpenIddict:Issuer"]
+    ?? throw new InvalidOperationException("OpenIddict issuer is not configured.");
+
+var clientOrigin = builder.Configuration["Client:Origin"]
+    ?? throw new InvalidOperationException("Client origin is not configured.");
+
+var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
+    ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
+
 builder.Services.AddOpenApi();
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(clientOrigin)
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+builder.Services.AddAuthentication(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
+builder.Services.AddAuthorization();
 
 builder.Services.AddOpenIddict()
     .AddValidation(options =>
     {
-        var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
-            ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
-
-        options.SetIssuer("https://localhost:7139/");
+        options.SetIssuer(new Uri(issuer));
         options.AddAudiences("tfa_resource_server");
         options.AddEncryptionKey(new SymmetricSecurityKey(Convert.FromBase64String(encryptionKey)));
         options.UseSystemNetHttp();
@@ -26,7 +44,6 @@ builder.AddNpgsqlDbContext<ApplicationDbContext>("tfadb");
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
@@ -37,4 +54,17 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseRouting();
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapGet("/api/resource", (ClaimsPrincipal user) => Results.Ok(new
+{
+    message = "Protected resource accessed.",
+    subject = user.FindFirst(Claims.Subject)?.Value,
+    email = user.FindFirst(Claims.Email)?.Value
+}))
+.RequireAuthorization();
+
 app.Run();
