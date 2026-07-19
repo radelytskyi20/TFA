@@ -1,119 +1,177 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Abstractions;
+using System.Security.Claims;
+using Microsoft.AspNetCore;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Abstractions;
+using OpenIddict.Server.AspNetCore;
+using TFA.Identity;
 using TFA.Identity.Database;
+using TFA.Identity.Entities;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 
-// Add services to the container.
-builder.Services.AddRazorPages();
+var issuer = builder.Configuration["OpenIddict:Issuer"]
+    ?? throw new InvalidOperationException("OpenIddict issuer is not configured.");
 
-builder.AddNpgsqlDbContext<OpenIddictDbContext>("tfaidentitydb", configureDbContextOptions: options => options.UseOpenIddict());
+var clientOrigin = builder.Configuration["Client:Origin"]
+    ?? throw new InvalidOperationException("Client origin is not configured.");
+
+var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
+    ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
+
+builder.Services.AddRazorPages();
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(clientOrigin)
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
+builder.Services
+    .AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = IdentityAuthenticationDefaults.SessionScheme;
+        options.DefaultChallengeScheme = IdentityAuthenticationDefaults.SessionScheme;
+        options.DefaultSignInScheme = IdentityAuthenticationDefaults.SessionScheme;
+    })
+    .AddCookie(IdentityAuthenticationDefaults.SessionScheme, options =>
+    {
+        options.Cookie.Name = "TFA.Identity.Session";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.LoginPath = "/Account/Login";
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+    });
+
+builder.AddNpgsqlDbContext<IdentityDbContext>(
+    "tfaidentitydb",
+    configureDbContextOptions: options => options.UseOpenIddict());
+
+builder.Services.AddScoped<IPasswordHasher<IdentityAccount>, PasswordHasher<IdentityAccount>>();
+builder.Services.AddScoped<IdentitySeeder>();
+
 builder.Services.AddOpenIddict()
+    .AddCore(options =>
+    {
+        options.UseEntityFrameworkCore()
+            .UseDbContext<IdentityDbContext>();
+    })
     .AddServer(options =>
     {
-        options.SetAuthorizationEndpointUris("/connect/authorize")
-               .SetTokenEndpointUris("/connect/token");
+        options.SetIssuer(new Uri(issuer));
+        options.SetAuthorizationEndpointUris("/connect/authorize");
+        options.SetTokenEndpointUris("/connect/token");
 
-        options.AllowAuthorizationCodeFlow()
-               .AllowRefreshTokenFlow();
-
-        var encryptionKey = builder.Configuration["OpenIddict:EncryptionKey"]
-            ?? throw new InvalidOperationException("OpenIddict encryption key is not configured.");
-
+        options.AllowAuthorizationCodeFlow();
+        options.RegisterScopes(Scopes.Email);
         options.RequireProofKeyForCodeExchange();
+
         options.AddEncryptionKey(new SymmetricSecurityKey(Convert.FromBase64String(encryptionKey)));
         options.AddDevelopmentSigningCertificate();
 
         options.UseAspNetCore()
-               .EnableAuthorizationEndpointPassthrough()
-               .EnableTokenEndpointPassthrough();
-    })
-    .AddCore(options =>
-    {
-        options.UseEntityFrameworkCore().UseDbContext<OpenIddictDbContext>();
+            .EnableAuthorizationEndpointPassthrough();
     });
 
 var app = builder.Build();
 
-app.MapDefaultEndpoints();
-
-// Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error");
-    // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
 
 app.UseHttpsRedirection();
-
 app.UseRouting();
-
+app.UseCors();
+app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapDefaultEndpoints();
 app.MapStaticAssets();
 app.MapRazorPages()
-   .WithStaticAssets();
+    .WithStaticAssets();
 
+app.MapMethods(
+    "/connect/authorize",
+    [HttpMethods.Get, HttpMethods.Post],
+    async (
+        HttpContext context,
+        IdentityDbContext dbContext,
+        IOpenIddictScopeManager scopeManager,
+        CancellationToken cancellationToken) =>
+    {
+        var request = context.GetOpenIddictServerRequest()
+            ?? throw new InvalidOperationException("The OpenID Connect request cannot be retrieved.");
+        
+        var session = await context.AuthenticateAsync(IdentityAuthenticationDefaults.SessionScheme);
+        var returnUrl = context.Request.PathBase + context.Request.Path + context.Request.QueryString;
+
+        if (!session.Succeeded || session.Principal is null)
+        {
+            return Results.Challenge(
+                new AuthenticationProperties { RedirectUri = returnUrl },
+                [IdentityAuthenticationDefaults.SessionScheme]);
+        }
+
+        var accountIdValue = session.Principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(accountIdValue, out var accountId))
+        {
+            await context.SignOutAsync(IdentityAuthenticationDefaults.SessionScheme);
+            return Results.Challenge(
+                new AuthenticationProperties { RedirectUri = returnUrl },
+                [IdentityAuthenticationDefaults.SessionScheme]);
+        }
+
+        var account = await dbContext.Accounts
+            .AsNoTracking()
+            .SingleOrDefaultAsync(candidate => candidate.AccountId == accountId, cancellationToken);
+
+        if (account is null)
+        {
+            await context.SignOutAsync(IdentityAuthenticationDefaults.SessionScheme);
+            return Results.Challenge(
+                new AuthenticationProperties { RedirectUri = returnUrl },
+                [IdentityAuthenticationDefaults.SessionScheme]);
+        }
+
+        var identity = new ClaimsIdentity(
+            TokenValidationParameters.DefaultAuthenticationType,
+            Claims.Name,
+            Claims.Role);
+
+        identity.SetClaim(Claims.Subject, account.AccountId.ToString());
+        identity.SetClaim(Claims.Email, account.Email);
+        identity.SetScopes(request.GetScopes());
+        identity.SetResources(await scopeManager.ListResourcesAsync(identity.GetScopes()).ToListAsync(cancellationToken));
+        identity.SetDestinations(static claim => claim.Type switch
+        {
+            Claims.Email when claim.Subject?.HasScope(Scopes.Email) is true =>
+                [Destinations.AccessToken, Destinations.IdentityToken],
+            _ => [Destinations.AccessToken]
+        });
+
+        return Results.SignIn(
+            new ClaimsPrincipal(identity),
+            authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
+    });
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
-    var context = scope.ServiceProvider.GetRequiredService<OpenIddictDbContext>();
-    await context.Database.EnsureCreatedAsync();
-
-    await CreateApplicationsAsync();
-    await CreateScopesAsync();
-
-    async Task CreateApplicationsAsync()
-    {
-        var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
-        var reactSpaApplication = await manager.FindByClientIdAsync("react_spa");
-
-        if (reactSpaApplication is not null)
-            return;
-
-        var descriptor = new OpenIddictApplicationDescriptor
-        {
-            ClientId = "react_spa",
-            ClientType = ClientTypes.Public,
-            RedirectUris = { new Uri("http://localhost:5173/callback") },
-            Permissions =
-            {
-                Permissions.Endpoints.Authorization,
-                Permissions.Endpoints.Token,
-                Permissions.GrantTypes.AuthorizationCode,
-                Permissions.GrantTypes.RefreshToken,
-                Permissions.ResponseTypes.Code,
-                Permissions.Scopes.Email,
-                Permissions.Scopes.Profile,
-            },
-            Requirements = { Requirements.Features.ProofKeyForCodeExchange }
-        };
-
-        descriptor.AddScopePermissions("tfa_api");
-
-        await manager.CreateAsync(descriptor);
-    }
-
-    async Task CreateScopesAsync()
-    {
-        var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictScopeManager>();
-        var tfaApiScope = await manager.FindByNameAsync("tfa_api");
-
-        if (tfaApiScope is not null)
-            return;
-
-        await manager.CreateAsync(new OpenIddictScopeDescriptor
-        {
-            Name = "tfa_api",
-            Resources = { "tfa_resource_server" }
-        });
-    }
+    var seeder = scope.ServiceProvider.GetRequiredService<IdentitySeeder>();
+    await seeder.InitializeAsync();
 }
 
 app.Run();
