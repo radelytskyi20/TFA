@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Validation.AspNetCore;
+using TFA.API.Features.Forums;
 using TFA.Storage.Database;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -67,4 +68,5 @@ app.MapGet("/api/resource", (ClaimsPrincipal user) => Results.Ok(new
 }))
 .RequireAuthorization();
 
+app.MapForumEndpoints();
 app.Run();
