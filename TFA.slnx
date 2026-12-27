@@ -2,6 +2,7 @@
   <Project Path="src/TFA.API/TFA.API.csproj" Id="186802ff-83d9-43f8-8b39-4b749e0f8523" />
   <Project Path="src/TFA.AppHost/TFA.AppHost.csproj" />
   <Project Path="src/TFA.Domain/TFA.Domain.csproj" />
+  <Project Path="src/TFA.Identity/TFA.Identity.csproj" />
   <Project Path="src/TFA.ServiceDefaults/TFA.ServiceDefaults.csproj" />
   <Project Path="src/TFA.Storage/TFA.Storage.csproj" />
 </Solution>
