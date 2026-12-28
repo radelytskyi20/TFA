@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
-import type { User } from 'oidc-client-ts'
-import { userManager } from './auth'
+import { useState } from 'react'
+import AppView from './components/AppView'
+import { useAuth } from './hooks/useAuth'
 
-type ResourceResponse = {
+export type ResourceResponse = {
   message: string
   subject: string | null
   email: string | null
@@ -15,57 +15,19 @@ if (!apiUrl) {
 }
 
 function App() {
-  const [user, setUser] = useState<User | null>(null)
-  const [loading, setLoading] = useState(true)
   const [requestingResource, setRequestingResource] = useState(false)
   const [resource, setResource] = useState<ResourceResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-
-    const initialize = async () => {
-      try {
-        const currentUser = window.location.pathname === '/callback'
-          ? await userManager.signinRedirectCallback()
-          : await userManager.getUser()
-
-        if (window.location.pathname === '/callback') {
-          window.history.replaceState({}, document.title, '/')
-        }
-
-        if (active) {
-          setUser(currentUser?.expired ? null : currentUser)
-        }
-      } catch (caught) {
-        if (active) {
-          setError(caught instanceof Error ? caught.message : 'Unable to complete sign-in.')
-        }
-      } finally {
-        if (active) {
-          setLoading(false)
-        }
-      }
-    }
-
-    void initialize()
-
-    return () => {
-      active = false
-    }
-  }, [])
+  const { user, loading, login } = useAuth(setError);
 
   const hasAccessToken = Boolean(user?.access_token) && !user?.expired
+  const sessionStatus = hasAccessToken ? `Signed in as ${user?.profile.email ?? user?.profile.sub}` : 'Not signed in'
 
-  const login = async () => {
+  const handleLogin = async () => {
     setError(null)
     setResource(null)
 
-    try {
-      await userManager.signinRedirect()
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to start sign-in.')
-    }
+    await login();
   }
 
   const accessResource = async () => {
@@ -96,41 +58,20 @@ function App() {
     }
   }
 
-  if (loading) {
-    return <main className="app-shell"><p>Completing sign-in...</p></main>
-  }
-
   return (
-    <main className="app-shell">
-      <section className="app-card">
-        <h1>TFA Client</h1>
-        <p className="session-status">
-          {hasAccessToken ? `Signed in as ${user?.profile.email ?? user?.profile.sub}` : 'Not signed in'}
-        </p>
-
-        <div className="actions">
-          <button type="button" onClick={() => void login()} disabled={hasAccessToken}>
-            Login
-          </button>
-          <button
-            type="button"
-            onClick={() => void accessResource()}
-            disabled={!hasAccessToken || requestingResource}
-          >
-            {requestingResource ? 'Loading...' : 'Access resource'}
-          </button>
-        </div>
-
-        {error && <p className="message error">{error}</p>}
-        {resource && (
-          <div className="message success">
-            <strong>{resource.message}</strong>
-            <span>Subject: {resource.subject}</span>
-            <span>Email: {resource.email}</span>
-          </div>
-        )}
-      </section>
-    </main>
+    <AppView
+      loading={loading}
+      sessionStatus={sessionStatus}
+      actionsProps={{
+        hasAccessToken: hasAccessToken,
+        requestingResource: requestingResource,
+        onLogin: handleLogin,
+        onAccessResource: accessResource
+      }}
+      resourceMessageProps={{
+        error: error,
+        resource: resource
+      }} />
   )
 }
 
